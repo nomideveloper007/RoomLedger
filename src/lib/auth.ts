@@ -122,8 +122,11 @@ export async function sha256(message: string): Promise<string> {
   return sha256PureJs(message);
 }
 
+// LEGACY MODE ONLY (VITE_AUTH_MODE=legacy).
+// The hardcoded "owner" password hash and the "<name>123" defaults were removed in Phase 2:
+// every credential is now verified by Supabase Auth. This class only still works with the
+// password hash this device stored locally, and never touches the database.
 const DEFAULT_AUTHORIZED_EMAIL = 'nomideveloper007@gmail.com';
-const DEFAULT_AUTHORIZED_HASH = '6dac755f6d0a47aa8522b53b9b470bd46d60118edd044b48636b3ec9930c1a52'; // sha256('noman123')
 const DEFAULT_AUTHORIZED_NAME = 'Noman';
 const DEFAULT_OWNER_MEMBER_ID = '10159410-71a4-4bb5-9f62-3d35b3635461';
 
@@ -239,19 +242,8 @@ export class AuthService {
       localStorage.setItem(AUTH_STORAGE_KEYS.MEMBER_CREDENTIALS, JSON.stringify(map));
     }
 
-    // Also persist password hash in Supabase room_members so login works on any device/laptop
-    const supabase = getSupabaseClient();
-    if (supabase) {
-      try {
-        await ensureSupabaseSession();
-        await supabase
-          .from('room_members')
-          .update({ avatar_url: `pwd:${hash}`, role })
-          .ilike('email', cleanEmail);
-      } catch (err) {
-        console.warn('Could not sync member password hash to Supabase:', err);
-      }
-    }
+    // The hash is deliberately NOT written to Supabase any more: room_members.avatar_url was
+    // readable by every signed-in client and made a password-hash backdoor possible.
 
     return hash;
   }
@@ -312,35 +304,18 @@ export class AuthService {
                 ? 'viewer'
                 : matchedMember.role || 'viewer';
 
-            // Expected hashes: stored pwd:<hash> in avatar_url, or default passwords
-            const storedDbHash =
-              typeof matchedMember.avatar_url === 'string' && matchedMember.avatar_url.startsWith('pwd:')
-                ? matchedMember.avatar_url.slice(4)
-                : null;
-
-            const nameSlug = (matchedMember.name || '').toLowerCase().replace(/\s+/g, '');
-            const memberEmailSlug = (matchedMember.email || '').split('@')[0].toLowerCase().replace(/\s+/g, '');
-            const defaultNameHash = await sha256(`${nameSlug}123`);
-            const defaultEmailHash = await sha256(`${memberEmailSlug}123`);
+            // Password hashes are no longer read from the database: the only accepted hash is
+            // the one this device stored when the password was set.
             const localCred = this.getMemberCredentialsMap()[cleanEmail];
-
-            // A roommate who already has a password must only be able to sign in with it.
-            // The friendly "<name>123" default is only a first-time password for roommates that
-            // do not have any stored credential yet (e.g. added straight in Supabase).
-            const hasStoredPassword = Boolean(storedDbHash) || Boolean(localCred?.passwordHash);
-            const defaultPasswordValid =
-              !hasStoredPassword && (enteredHash === defaultNameHash || enteredHash === defaultEmailHash);
-
-            const isPasswordValid =
-              Boolean(storedDbHash && enteredHash === storedDbHash) ||
-              Boolean(localCred?.passwordHash && enteredHash === localCred.passwordHash) ||
-              (dbRole === 'owner' && enteredHash === DEFAULT_AUTHORIZED_HASH) ||
-              defaultPasswordValid;
+            const isPasswordValid = Boolean(
+              localCred?.passwordHash && enteredHash === localCred.passwordHash
+            );
 
             if (!isPasswordValid) {
               return {
                 success: false,
-                error: 'Invalid password. Please check your credentials and try again.',
+                error:
+                  'Invalid password. Passwords are no longer stored in the database — sign in with your Supabase account.',
               };
             }
 
@@ -359,16 +334,14 @@ export class AuthService {
       }
     }
 
-    // 2. Check local Master Owner Account
-    const storedEmail =
-      localStorage.getItem(AUTH_STORAGE_KEYS.SINGLE_ACCOUNT_EMAIL) || DEFAULT_AUTHORIZED_EMAIL;
-    const storedHash =
-      localStorage.getItem(AUTH_STORAGE_KEYS.SINGLE_ACCOUNT_HASH) || DEFAULT_AUTHORIZED_HASH;
+    // 2. Check local Master Owner Account (this device only — no built-in default password)
+    const storedEmail = localStorage.getItem(AUTH_STORAGE_KEYS.SINGLE_ACCOUNT_EMAIL);
+    const storedHash = localStorage.getItem(AUTH_STORAGE_KEYS.SINGLE_ACCOUNT_HASH);
     const storedName =
       localStorage.getItem(AUTH_STORAGE_KEYS.SINGLE_ACCOUNT_NAME) || DEFAULT_AUTHORIZED_NAME;
 
-    if (cleanEmail === storedEmail.toLowerCase()) {
-      if (enteredHash !== storedHash && enteredHash !== DEFAULT_AUTHORIZED_HASH) {
+    if (storedEmail && storedHash && cleanEmail === storedEmail.toLowerCase()) {
+      if (enteredHash !== storedHash) {
         return {
           success: false,
           error: 'Invalid password. Please check your credentials and try again.',
@@ -426,29 +399,23 @@ export class AuthService {
       return { success: false, error: 'New password must be at least 4 characters long.' };
     }
 
-    const storedHash =
-      localStorage.getItem(AUTH_STORAGE_KEYS.SINGLE_ACCOUNT_HASH) || DEFAULT_AUTHORIZED_HASH;
+    const storedHash = localStorage.getItem(AUTH_STORAGE_KEYS.SINGLE_ACCOUNT_HASH);
+    if (!storedHash) {
+      return {
+        success: false,
+        error: 'No password is stored on this device. Sign in with your Supabase account.',
+      };
+    }
     const currentHash = await sha256(currentPassword);
-    if (currentHash !== storedHash && currentHash !== DEFAULT_AUTHORIZED_HASH) {
+    if (currentHash !== storedHash) {
       return { success: false, error: 'Current password is incorrect.' };
     }
 
     const newHash = await sha256(newPassword);
     localStorage.setItem(AUTH_STORAGE_KEYS.SINGLE_ACCOUNT_HASH, newHash);
 
-    const supabase = getSupabaseClient();
-    if (supabase) {
-      try {
-        await ensureSupabaseSession();
-        const ownerEmail = this.getAuthorizedEmail();
-        await supabase
-          .from('room_members')
-          .update({ avatar_url: `pwd:${newHash}` })
-          .ilike('email', ownerEmail);
-      } catch (err) {
-        console.warn('Failed to sync updated owner password to Supabase:', err);
-      }
-    }
+    // Nothing is written to Supabase: password hashes must never be stored in a table that
+    // every signed-in client can read (the old avatar_url "pwd:<hash>" backdoor).
 
     return { success: true };
   }

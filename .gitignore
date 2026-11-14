@@ -4,5 +4,7 @@ dist/
 coverage/
 .DS_Store
 *.log
+# Local database backups contain household financial data — never commit them
+backups/
 .env*
 !.env.example

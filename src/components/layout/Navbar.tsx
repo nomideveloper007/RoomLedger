@@ -1,14 +1,20 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { useRoom } from '../../context/RoomContext';
 import { UserRole } from '../../types';
 import { PWAInstallButton } from '../common/PWAInstallButton';
+import { Link } from '../../lib/router';
+import { SITE_HOME } from '../site/content';
 import {
   BookOpen,
   Settings,
   ChevronLeft,
   ChevronRight,
+  ChevronDown,
   LogOut,
   Wallet,
+  Building2,
+  Check,
+  Plus,
 } from 'lucide-react';
 
 export const Navbar: React.FC = () => {
@@ -24,7 +30,37 @@ export const Navbar: React.FC = () => {
     goToNextMonth,
     goToCurrentMonth,
     autoMonthInfo,
+    rooms,
+    activeRoomId,
+    switchRoom,
+    createRoom,
+    authMode,
   } = useRoom();
+
+  const [roomMenuOpen, setRoomMenuOpen] = useState(false);
+  const [newRoomName, setNewRoomName] = useState('');
+  const [creatingRoom, setCreatingRoom] = useState(false);
+  const [roomError, setRoomError] = useState<string | null>(null);
+
+  const handleCreateRoom = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const name = newRoomName.trim();
+    if (!name || creatingRoom) return;
+    setCreatingRoom(true);
+    setRoomError(null);
+    try {
+      const res = await createRoom({ name });
+      if (!res.success) {
+        setRoomError(res.error || 'Could not create the room.');
+        return;
+      }
+      setNewRoomName('');
+      setRoomMenuOpen(false);
+      setActivePage('register');
+    } finally {
+      setCreatingRoom(false);
+    }
+  };
 
   // Format month for display (e.g. "2026-11" -> "November 2026" or "Nov 2026")
   const formatMonthTitle = (mStr: string, short = false) => {
@@ -55,13 +91,13 @@ export const Navbar: React.FC = () => {
       <div className="max-w-7xl mx-auto px-2.5 sm:px-6">
         {/* Main Header Bar */}
         <div className="flex items-center justify-between h-14 sm:h-16 gap-1.5 sm:gap-3">
-          {/* RoomLedger Brand Logo */}
-          <div className="flex items-center gap-1.5 sm:gap-2.5 min-w-0 shrink">
-            <button
-              type="button"
-              onClick={() => setActivePage('register')}
+          {/* RoomLedger Brand Logo + Room Switcher */}
+          <div className="flex items-center gap-1.5 sm:gap-2.5 min-w-0 shrink relative">
+            {/* Brand logo → public website home (the app itself stays at "/") */}
+            <Link
+              to={SITE_HOME}
               className="flex items-center gap-1.5 sm:gap-2.5 text-left focus:outline-none cursor-pointer group min-w-0"
-              aria-label="RoomLedger home"
+              aria-label="Open the RoomLedger website"
             >
               <div className="w-7 h-7 sm:w-9 sm:h-9 rounded-lg bg-[#2563EB] text-white flex items-center justify-center font-bold shadow-xs transition-colors group-hover:bg-[#1D4ED8] shrink-0">
                 <Wallet className="w-3.5 h-3.5 sm:w-5 sm:h-5" />
@@ -75,11 +111,87 @@ export const Navbar: React.FC = () => {
                     Pro
                   </span>
                 </div>
-                <span className="text-[9px] sm:text-[11px] text-[#64748B] block leading-tight font-medium truncate max-w-[65px] xs:max-w-[100px] sm:max-w-none">
-                  {room.name}
-                </span>
               </div>
+            </Link>
+
+            {/* Active room + switcher */}
+            <button
+              type="button"
+              onClick={() => setRoomMenuOpen((prev) => !prev)}
+              title="Switch room"
+              aria-haspopup="menu"
+              aria-expanded={roomMenuOpen}
+              className="flex items-center gap-0.5 min-w-0 max-w-[92px] sm:max-w-[190px] px-1.5 py-0.5 rounded-md border border-[#E2E8F0] bg-[#F7F9FC] hover:bg-white hover:border-[#CBD5E1] text-[#64748B] transition-colors cursor-pointer"
+            >
+              <Building2 className="w-3 h-3 shrink-0" />
+              <span className="text-[9px] sm:text-[11px] font-semibold truncate">{room.name}</span>
+              <ChevronDown className="w-3 h-3 shrink-0" />
             </button>
+
+            {roomMenuOpen && (
+              <>
+                <div className="fixed inset-0 z-40" onClick={() => setRoomMenuOpen(false)} />
+                <div className="absolute top-full left-0 mt-1.5 w-72 bg-white border border-[#E2E8F0] rounded-xl shadow-lg z-50 p-2 space-y-1 normal-case">
+                  <div className="px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-[#94A3B8]">
+                    Your rooms
+                  </div>
+                  {rooms.length === 0 && (
+                    <p className="px-2 py-1 text-[11px] text-[#64748B]">No rooms yet.</p>
+                  )}
+                  {rooms.map((r) => {
+                    const isActive = r.id === activeRoomId;
+                    return (
+                      <button
+                        key={r.id}
+                        type="button"
+                        onClick={() => {
+                          setRoomMenuOpen(false);
+                          if (!isActive) void switchRoom(r.id);
+                        }}
+                        className={`w-full flex items-center gap-2 px-2 py-2 rounded-lg text-left transition-colors cursor-pointer ${
+                          isActive ? 'bg-[#EFF6FF] text-[#2563EB]' : 'hover:bg-[#F7F9FC] text-[#142B4A]'
+                        }`}
+                      >
+                        <Building2 className="w-3.5 h-3.5 shrink-0" />
+                        <span className="flex-1 min-w-0 text-xs font-semibold truncate">{r.name}</span>
+                        <span className="text-[9px] font-bold uppercase px-1.5 py-0.5 rounded bg-[#F1F5F9] text-[#64748B]">
+                          {r.role}
+                        </span>
+                        {isActive && <Check className="w-3.5 h-3.5 shrink-0" />}
+                      </button>
+                    );
+                  })}
+
+                  {authMode === 'supabase' && (
+                    <form
+                      onSubmit={handleCreateRoom}
+                      className="pt-2 mt-1 border-t border-[#E2E8F0] space-y-1.5"
+                    >
+                      <label className="text-[10px] font-bold uppercase tracking-wider text-[#94A3B8] px-2">
+                        Create another room
+                      </label>
+                      <div className="flex items-center gap-1.5 px-1">
+                        <input
+                          value={newRoomName}
+                          onChange={(e) => setNewRoomName(e.target.value)}
+                          placeholder="Room name"
+                          className="flex-1 min-w-0 px-2 py-1.5 text-xs border border-[#CBD5E1] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#2563EB]"
+                        />
+                        <button
+                          type="submit"
+                          disabled={creatingRoom || !newRoomName.trim()}
+                          className="p-1.5 bg-[#2563EB] hover:bg-[#1D4ED8] disabled:bg-[#CBD5E1] text-white rounded-lg transition-colors cursor-pointer"
+                          aria-label="Create room"
+                        >
+                          <Plus className="w-4 h-4" />
+                        </button>
+                      </div>
+                      {roomError && <p className="px-2 text-[10px] text-[#DC2626]">{roomError}</p>}
+                    </form>
+                  )}
+                </div>
+              </>
+            )}
           </div>
 
           {/* Month Selector: compact on mobile, expanded on tablet/desktop */}

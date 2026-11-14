@@ -10,21 +10,92 @@ import {
   UserRole,
 } from '../types';
 import { calculateSuggestedTransfers } from './settlement';
-import { getSupabaseClient, ensureSupabaseSession } from './supabase';
+import { getSupabaseClient, ensureSupabaseSession, hasSupabaseSession } from './supabase';
+import { AUTH_MODE } from './auth-supabase';
+
+/**
+ * Cache keys are namespaced per room: `simple_register_<roomId>_deposits_v2`.
+ * Before a room is selected (or in legacy auth mode) the original unprefixed keys are used, so
+ * existing installs keep their cached ledger until the first cloud sync re-files it.
+ */
+const GLOBAL_KEY_PREFIX = 'simple_register_';
+const ACTIVE_ROOM_KEY = 'simple_register_active_room_v1';
+let activeRoomId: string | null = null;
+
+function scopedKey(base: string): string {
+  return activeRoomId ? `simple_register_${activeRoomId}_${base}` : `${GLOBAL_KEY_PREFIX}${base}`;
+}
 
 const STORAGE_KEYS = {
-  ROOM: 'simple_register_room_v2',
-  MEMBERS: 'simple_register_members_v2',
-  DEPOSITS: 'simple_register_deposits_v2',
-  EXPENSES: 'simple_register_expenses_v2',
-  SETTLEMENTS: 'simple_register_settlements_v2',
-  ACTIVE_USER_ID: 'simple_register_active_user_v2',
-  SELECTED_MONTH: 'simple_register_selected_month_v2',
-  PENDING_SYNC: 'simple_register_pending_sync_v2',
-  SYNCED_IDS: 'simple_register_synced_ids_v2',
-  SYNC_STATUS: 'simple_register_sync_status_v2',
-  DELETED_MEMBERS: 'simple_register_deleted_members_v2',
+  get ROOM() { return scopedKey('room_v2'); },
+  get MEMBERS() { return scopedKey('members_v2'); },
+  get DEPOSITS() { return scopedKey('deposits_v2'); },
+  get EXPENSES() { return scopedKey('expenses_v2'); },
+  get SETTLEMENTS() { return scopedKey('settlements_v2'); },
+  get ACTIVE_USER_ID() { return scopedKey('active_user_v2'); },
+  get SELECTED_MONTH() { return scopedKey('selected_month_v2'); },
+  get PENDING_SYNC() { return scopedKey('pending_sync_v2'); },
+  get SYNCED_IDS() { return scopedKey('synced_ids_v2'); },
+  get SYNC_STATUS() { return scopedKey('sync_status_v2'); },
+  get DELETED_MEMBERS() { return scopedKey('deleted_members_v2'); },
 };
+
+const LEGACY_KEY_BASES = [
+  'room_v2',
+  'members_v2',
+  'deposits_v2',
+  'expenses_v2',
+  'settlements_v2',
+  'active_user_v2',
+  'selected_month_v2',
+  'pending_sync_v2',
+  'synced_ids_v2',
+  'sync_status_v2',
+  'deleted_members_v2',
+];
+
+/** Room whose cache is currently in use (`null` = legacy single-room keys). */
+export function getActiveRoomId(): string | null {
+  return activeRoomId;
+}
+
+/**
+ * Switches the cache namespace to a room. The very first switch to Noman's existing room also
+ * copies the old single-room cache into that room's namespace, so no local record is lost.
+ * Other rooms never inherit another room's cache.
+ */
+export function setActiveRoom(roomId: string | null): void {
+  const next = roomId && isUuid(roomId) ? roomId : null;
+  activeRoomId = next;
+  if (typeof window === 'undefined') return;
+
+  if (!next) {
+    localStorage.removeItem(ACTIVE_ROOM_KEY);
+    return;
+  }
+
+  localStorage.setItem(ACTIVE_ROOM_KEY, next);
+
+  if (next === SEED_ROOM_ID) {
+    const marker = `simple_register_${next}_legacy_migrated_v1`;
+    if (!localStorage.getItem(marker)) {
+      LEGACY_KEY_BASES.forEach((base) => {
+        const legacyKey = `${GLOBAL_KEY_PREFIX}${base}`;
+        const roomKey = `simple_register_${next}_${base}`;
+        const legacyValue = localStorage.getItem(legacyKey);
+        if (legacyValue !== null && localStorage.getItem(roomKey) === null) {
+          localStorage.setItem(roomKey, legacyValue);
+        }
+      });
+      localStorage.setItem(marker, new Date().toISOString());
+    }
+  }
+}
+
+/** Uses the signed-in user's own session; legacy mode keeps the old bridge. */
+async function ensureCloudSession(): Promise<boolean> {
+  return AUTH_MODE === 'supabase' ? hasSupabaseSession() : ensureSupabaseSession();
+}
 
 export const SEED_ROOM_ID = '2d87ab1f-e0f5-420b-9799-9bb215914da9';
 
@@ -100,8 +171,32 @@ export const SEED_ROOM: Room = {
   monthStartDay: 1,
   autoMonthRollover: true,
   walletCustodianId: '10159410-71a4-4bb5-9f62-3d35b3635461', // Noman (Owner) is the sole custodian of the Common Fund
+  ownerUserId: null,
   createdAt: '2026-01-01',
   description: 'Digital Notebook Register for Roommates',
+};
+
+/** Shown before a room is selected / created — never a real room, never written to Supabase. */
+export const BLANK_ROOM: Room = {
+  id: '',
+  name: 'RoomLedger',
+  currency: 'PKR',
+  monthlyContributionTarget: 15000,
+  monthStartDay: 1,
+  autoMonthRollover: true,
+  walletCustodianId: '',
+  ownerUserId: null,
+  createdAt: '',
+  description: '',
+};
+
+/** Used when the cache is empty so callers always get a well-formed object. */
+const BLANK_ROOM_MEMBER: RoomMember = {
+  id: '',
+  roomId: '',
+  name: '',
+  email: '',
+  role: 'viewer',
 };
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -395,55 +490,30 @@ export function subscribeToRegisterRealtime(callback: (type: string) => void): (
   };
   broadcastChannel?.addEventListener('message', bcHandler);
 
-  // Subscribe to Supabase Realtime Postgres Changes for live cross-device sync
+  // Subscribe to Supabase Realtime Postgres Changes, scoped to the active room only.
   const supabase = getSupabaseClient();
   let realtimeChannel: any = null;
-  if (supabase) {
-    realtimeChannel = supabase
-      .channel('room_ledger_realtime_sync')
-      .on(
+  if (supabase && activeRoomId) {
+    const filter = `room_id=eq.${activeRoomId}`;
+    const roomEvents = ['expenses', 'expense_shares', 'deposits', 'settlements', 'room_members'];
+    let channel = supabase.channel(`room_ledger_realtime_${activeRoomId}`);
+    roomEvents.forEach((table) => {
+      channel = channel.on(
         'postgres_changes',
-        { event: '*', schema: 'public', table: 'expenses' },
+        { event: '*', schema: 'public', table, filter },
         () => {
           RegisterStorage.syncWithSupabase();
         }
-      )
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'expense_shares' },
-        () => {
-          RegisterStorage.syncWithSupabase();
-        }
-      )
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'deposits' },
-        () => {
-          RegisterStorage.syncWithSupabase();
-        }
-      )
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'settlements' },
-        () => {
-          RegisterStorage.syncWithSupabase();
-        }
-      )
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'room_members' },
-        () => {
-          RegisterStorage.syncWithSupabase();
-        }
-      )
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'rooms' },
-        () => {
-          RegisterStorage.syncWithSupabase();
-        }
-      )
-      .subscribe();
+      );
+    });
+    channel = channel.on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'rooms', filter: `id=eq.${activeRoomId}` },
+      () => {
+        RegisterStorage.syncWithSupabase();
+      }
+    );
+    realtimeChannel = channel.subscribe();
   }
 
   return () => {
@@ -516,41 +586,25 @@ export class RegisterStorage {
     if (!supabase) return false;
 
     try {
-      await ensureSupabaseSession();
+      const authed = await ensureCloudSession();
+      if (!authed) return false;
 
-      // 1. Fetch or create Room in Supabase
-      let { data: dbRoom } = await supabase
+      // 1. The active room is decided by the signed-in user's membership (RoomContext sets it).
+      //    There is deliberately no "first room in the database" fallback: an account must never
+      //    silently attach itself to somebody else's household.
+      const roomId = activeRoomId;
+      if (!roomId) return false;
+
+      const { data: dbRoom, error: roomError } = await supabase
         .from('rooms')
         .select('*')
-        .eq('id', SEED_ROOM_ID)
+        .eq('id', roomId)
         .maybeSingle();
 
-      if (!dbRoom) {
-        const { data: firstRoom } = await supabase
-          .from('rooms')
-          .select('*')
-          .order('created_at', { ascending: true })
-          .limit(1)
-          .maybeSingle();
-        dbRoom = firstRoom;
+      if (roomError || !dbRoom) {
+        if (roomError) console.error('[Supabase sync] room not readable:', roomError.message);
+        return false;
       }
-
-      if (!dbRoom) {
-        const { data: createdRoom } = await supabase
-          .from('rooms')
-          .insert({
-            id: SEED_ROOM_ID,
-            name: SEED_ROOM.name,
-            currency: SEED_ROOM.currency,
-            monthly_contribution_target: SEED_ROOM.monthlyContributionTarget,
-          })
-          .select()
-          .single();
-        dbRoom = createdRoom;
-      }
-
-      if (!dbRoom) return false;
-      const roomId: string = dbRoom.id;
 
       // 2. Fetch active Room Members from Supabase
       let { data: dbMembers, error: membersError } = await supabase
@@ -569,29 +623,10 @@ export class RegisterStorage {
         dbMembers = dbMembers.filter((member: any) => !deletedMemberIds.includes(member.id));
       }
 
-      if (!dbMembers || dbMembers.length === 0) {
-        // Seed initial members into Supabase if room has none
-        for (const seedMem of SEED_MEMBERS) {
-          if (deletedMemberIds.includes(seedMem.id)) continue;
-          await supabase.from('room_members').upsert(
-            {
-              id: seedMem.id,
-              room_id: roomId,
-              name: seedMem.name,
-              email: seedMem.email,
-              role: seedMem.role,
-              is_active: true,
-            },
-            { onConflict: 'room_id,email' }
-          );
-        }
-        const refreshed = await supabase
-          .from('room_members')
-          .select('*')
-          .eq('room_id', roomId)
-          .eq('is_active', true)
-          .order('joined_at', { ascending: true });
-        dbMembers = refreshed.data || [];
+      // An empty room is a valid state: members are only ever created by the owner (or by
+      // create_room / accept_invite), never seeded automatically.
+      if (membersError) {
+        console.error('[Supabase sync] members not readable:', membersError.message);
       }
 
       // Tombstones only matter while Supabase still has the row. Once it is deleted (or archived)
@@ -630,7 +665,10 @@ export class RegisterStorage {
 
       const ownerDbMember =
         (dbMembers || []).find((d: any) => d.role === 'owner') || (dbMembers || [])[0];
-      const fallbackMemberId = ownerDbMember?.id || SEED_MEMBERS[0].id;
+      const fallbackMemberId = ownerDbMember?.id || '';
+      if (!fallbackMemberId) {
+        console.warn('[Supabase sync] room has no members yet; skipping record push.');
+      }
 
       // 3. Work out which local records still have to be uploaded to Supabase.
       //    A record is uploaded when:
@@ -730,6 +768,7 @@ export class RegisterStorage {
 
       // Push unsynced Deposits to Supabase
       for (const dep of unsyncedDeposits) {
+        if (!fallbackMemberId) break;
         const targetId = isUuid(dep.id) ? dep.id : generateUuid();
         const resolvedMemberId =
           memberIdMap.get(dep.memberId) ||
@@ -771,6 +810,7 @@ export class RegisterStorage {
           name: m.name,
           email: m.email,
           role: (m.role === 'admin' ? 'owner' : m.role === 'member' ? 'viewer' : m.role) as UserRole,
+          profileId: m.profile_id || null,
           joinedAt: m.joined_at ? String(m.joined_at).slice(0, 10) : undefined,
           isActive: m.is_active,
         }));
@@ -784,6 +824,7 @@ export class RegisterStorage {
 
       // Push unsynced Expenses & ExpenseShares to Supabase
       for (const exp of unsyncedExpenses) {
+        if (!fallbackMemberId) break;
         const targetId = isUuid(exp.id) ? exp.id : generateUuid();
         const resolvedPaidBy =
           memberIdMap.get(exp.paidByMemberId) ||
@@ -917,7 +958,7 @@ export class RegisterStorage {
       const syncStartDay = Number(currentLocalRoom.monthStartDay) || 1;
       const syncedRoom: Room = {
         id: dbRoom.id,
-        name: dbRoom.name || SEED_ROOM.name,
+        name: dbRoom.name || 'Household Register',
         currency: dbRoom.currency || 'PKR',
         monthlyContributionTarget: Number(dbRoom.monthly_contribution_target) || 15000,
         monthStartDay:
@@ -925,7 +966,8 @@ export class RegisterStorage {
             ? Number(dbRoom.month_start_day)
             : currentLocalRoom.monthStartDay || 1,
         autoMonthRollover: true,
-        walletCustodianId: dbRoom.wallet_custodian_id || ownerDbMember?.id || SEED_MEMBERS[0].id,
+        walletCustodianId: dbRoom.wallet_custodian_id || ownerDbMember?.id || '',
+        ownerUserId: dbRoom.owner_user_id || null,
         createdAt: dbRoom.created_at ? String(dbRoom.created_at).slice(0, 10) : '2026-01-01',
         description: 'Digital Notebook Register for Roommates',
       };
@@ -1065,20 +1107,19 @@ export class RegisterStorage {
   }
 
   static getRoom(): Room {
-    if (typeof window === 'undefined') return SEED_ROOM;
+    if (typeof window === 'undefined') return BLANK_ROOM;
     const raw = localStorage.getItem(STORAGE_KEYS.ROOM);
     if (!raw) {
-      localStorage.setItem(STORAGE_KEYS.ROOM, JSON.stringify(SEED_ROOM));
-      return SEED_ROOM;
+      return BLANK_ROOM;
     }
     const parsed: Room = JSON.parse(raw);
     if (!isUuid(parsed.id)) {
-      parsed.id = SEED_ROOM_ID;
+      parsed.id = activeRoomId || '';
     }
     if (!parsed.walletCustodianId || !isUuid(parsed.walletCustodianId)) {
       const members = this.getMembers();
       const owner = members.find((m) => m.role === 'owner') || members[0];
-      parsed.walletCustodianId = owner?.id || SEED_MEMBERS[0].id;
+      parsed.walletCustodianId = owner?.id || '';
       localStorage.setItem(STORAGE_KEYS.ROOM, JSON.stringify(parsed));
     }
     return parsed;
@@ -1092,7 +1133,7 @@ export class RegisterStorage {
       if (found) return found;
     }
     const owner = members.find((m) => m.role === 'owner');
-    return owner || members[0] || SEED_MEMBERS[0];
+    return owner || members[0] || BLANK_ROOM_MEMBER;
   }
 
   static updateRoom(updates: Partial<Room>): Room {
@@ -1103,7 +1144,7 @@ export class RegisterStorage {
 
     const supabase = getSupabaseClient();
     if (supabase) {
-      ensureSupabaseSession().then(async () => {
+      ensureCloudSession().then(async () => {
         const baseUpdate = {
           name: updated.name,
           monthly_contribution_target: updated.monthlyContributionTarget,
@@ -1129,23 +1170,16 @@ export class RegisterStorage {
   }
 
   static getMembers(): RoomMember[] {
-    if (typeof window === 'undefined') return SEED_MEMBERS;
+    if (typeof window === 'undefined') return [];
     const raw = localStorage.getItem(STORAGE_KEYS.MEMBERS);
-    if (!raw) {
-      localStorage.setItem(STORAGE_KEYS.MEMBERS, JSON.stringify(SEED_MEMBERS));
-      return SEED_MEMBERS;
-    }
+    if (!raw) return [];
     const parsed: RoomMember[] = JSON.parse(raw);
-    if (parsed.length > 0 && parsed[0].name === 'Ali Khan') {
-      localStorage.setItem(STORAGE_KEYS.MEMBERS, JSON.stringify(SEED_MEMBERS));
-      return SEED_MEMBERS;
-    }
     let updated = false;
     const migrated = parsed.map((m) => {
       let next = m;
       if (LEGACY_MEMBER_ID_MAP[m.id]) {
         updated = true;
-        next = { ...next, id: LEGACY_MEMBER_ID_MAP[m.id], roomId: SEED_ROOM_ID };
+        next = { ...next, id: LEGACY_MEMBER_ID_MAP[m.id], roomId: activeRoomId || next.roomId };
       }
       if (next.email && next.email.endsWith('@room.internal')) {
         updated = true;
@@ -1171,7 +1205,7 @@ export class RegisterStorage {
 
     const supabase = getSupabaseClient();
     if (supabase && isUuid(updated.id)) {
-      ensureSupabaseSession().then(async () => {
+      ensureCloudSession().then(async () => {
         await supabase
           .from('room_members')
           .update({
@@ -1216,11 +1250,12 @@ export class RegisterStorage {
     }
 
     const room = this.getRoom();
-    const roomId = room.id || SEED_ROOM_ID;
+    const roomId = room.id || activeRoomId;
+    if (!roomId) return { error: 'Please select a room first.' };
     const supabase = getSupabaseClient();
 
     if (supabase) {
-      await ensureSupabaseSession();
+      await ensureCloudSession();
 
       const { data: existingRow } = await supabase
         .from('room_members')
@@ -1344,7 +1379,7 @@ export class RegisterStorage {
       };
     }
 
-    await ensureSupabaseSession();
+    await ensureCloudSession();
 
     // Revoke the login straight away: the password hash is stored in avatar_url.
     await supabase.from('room_members').update({ avatar_url: null }).eq('id', target.id);
@@ -1410,7 +1445,7 @@ export class RegisterStorage {
 
     const supabase = getSupabaseClient();
     if (supabase && changed.length > 0) {
-      ensureSupabaseSession().then(async () => {
+      ensureCloudSession().then(async () => {
         for (const m of changed) {
           if (isUuid(m.id)) {
             await supabase.from('room_members').update({ name: m.name }).eq('id', m.id);
@@ -1424,7 +1459,7 @@ export class RegisterStorage {
   }
 
   static getActiveUserId(): string {
-    if (typeof window === 'undefined') return SEED_MEMBERS[0].id;
+    if (typeof window === 'undefined') return '';
     const stored = localStorage.getItem(STORAGE_KEYS.ACTIVE_USER_ID);
     if (stored) {
       const resolved = resolveLegacyMemberId(stored);
@@ -1433,8 +1468,8 @@ export class RegisterStorage {
       }
       return resolved;
     }
-    localStorage.setItem(STORAGE_KEYS.ACTIVE_USER_ID, SEED_MEMBERS[0].id);
-    return SEED_MEMBERS[0].id;
+    const members = this.getMembers();
+    return members.find((m) => m.role === 'owner')?.id || members[0]?.id || '';
   }
 
   static setActiveUserId(id: string): void {
@@ -1579,7 +1614,7 @@ export class RegisterStorage {
 
     const newDeposit: Deposit = {
       id: generateUuid(),
-      roomId: room.id || SEED_ROOM_ID,
+      roomId: room.id || activeRoomId || '',
       memberId: resolvedMemberId,
       amount: data.amount,
       depositDate: data.depositDate,
@@ -1609,7 +1644,7 @@ export class RegisterStorage {
 
     const supabase = getSupabaseClient();
     if (supabase && isUuid(id)) {
-      ensureSupabaseSession().then(async () => {
+      ensureCloudSession().then(async () => {
         await supabase.from('wallet_transactions').delete().eq('reference_id', id);
         await supabase.from('deposits').delete().eq('id', id);
         await this.syncWithSupabase();
@@ -1674,7 +1709,7 @@ export class RegisterStorage {
     const newExpense: Expense = {
       ...data,
       id,
-      roomId: room.id || SEED_ROOM_ID,
+      roomId: room.id || activeRoomId || '',
       month,
       paidByMemberId: resolvedPaidBy,
       createdBy: resolvedCreatedBy,
@@ -1753,7 +1788,7 @@ export class RegisterStorage {
 
     const supabase = getSupabaseClient();
     if (supabase && isUuid(id)) {
-      ensureSupabaseSession().then(async () => {
+      ensureCloudSession().then(async () => {
         await supabase.from('wallet_transactions').delete().eq('reference_id', id);
         await supabase.from('expense_shares').delete().eq('expense_id', id);
         await supabase.from('expenses').delete().eq('id', id);
@@ -1791,7 +1826,7 @@ export class RegisterStorage {
     const newSettlement: Settlement = {
       ...data,
       id: generateUuid(),
-      roomId: room.id || SEED_ROOM_ID,
+      roomId: room.id || activeRoomId || '',
       month: this.getRegisterMonthFor(data.settlementDate),
       payerMemberId: resolveLegacyMemberId(data.payerMemberId),
       payeeMemberId: resolveLegacyMemberId(data.payeeMemberId),
@@ -1816,7 +1851,7 @@ export class RegisterStorage {
 
     const supabase = getSupabaseClient();
     if (supabase && isUuid(id)) {
-      ensureSupabaseSession().then(async () => {
+      ensureCloudSession().then(async () => {
         await supabase.from('settlements').delete().eq('id', id);
         await this.syncWithSupabase();
       });
@@ -1988,14 +2023,15 @@ export class RegisterStorage {
       localStorage.setItem(STORAGE_KEYS.DEPOSITS, JSON.stringify(INITIAL_DEPOSITS));
       localStorage.setItem(STORAGE_KEYS.EXPENSES, JSON.stringify(INITIAL_EXPENSES));
       localStorage.setItem(STORAGE_KEYS.SETTLEMENTS, JSON.stringify([]));
-      localStorage.setItem(STORAGE_KEYS.ACTIVE_USER_ID, SEED_MEMBERS[0].id);
+      localStorage.setItem(STORAGE_KEYS.ACTIVE_USER_ID, this.getActiveUserId());
       notifyRealtime('RESET');
     }
 
     const supabase = getSupabaseClient();
     if (supabase) {
-      ensureSupabaseSession().then(async () => {
-        const roomId = room.id || SEED_ROOM_ID;
+      ensureCloudSession().then(async () => {
+        const roomId = room.id || activeRoomId;
+        if (!roomId) return;
         await supabase.from('wallet_transactions').delete().eq('room_id', roomId);
         await supabase.from('settlements').delete().eq('room_id', roomId);
         await supabase.from('expenses').delete().eq('room_id', roomId);

@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useRoom } from '../../context/RoomContext';
 import { AuthService } from '../../lib/auth';
-import { getStoredSupabaseConfig, testSupabaseConnection, getSupabaseClient } from '../../lib/supabase';
+import { SupabaseAuthService } from '../../lib/auth-supabase';
 import { getRegisterMonth, getRegisterMonthRange } from '../../lib/storage';
 import { RoomMember, UserRole } from '../../types';
 import { PWAInstallButton } from '../common/PWAInstallButton';
@@ -11,13 +11,10 @@ import {
   Settings,
   CheckCircle2,
   AlertTriangle,
-  RotateCcw,
   Lock,
-  Database,
   Calendar,
   Key,
   ShieldCheck,
-  ExternalLink,
   Copy,
   Check,
   Eye,
@@ -29,6 +26,10 @@ import {
   Mail,
   Code,
   Smartphone,
+  Building2,
+  Ticket,
+  X,
+  MailCheck,
 } from 'lucide-react';
 
 export const SettingsView: React.FC = () => {
@@ -45,13 +46,18 @@ export const SettingsView: React.FC = () => {
     removeMember,
     updateRoom,
     isOwner,
-    resetAll,
     selectedMonth,
     goToCurrentMonth,
     autoMonthInfo,
     setSimulatedDate,
-    syncStatus,
-    syncNow,
+    authMode,
+    rooms,
+    activeRoomId,
+    switchRoom,
+    createRoom,
+    invites,
+    inviteMember,
+    revokeInvitation,
   } = useRoom();
 
   const [registerName, setRegisterName] = useState(room.name);
@@ -87,7 +93,6 @@ export const SettingsView: React.FC = () => {
     ? Math.min(Math.max(diffDays(currentRange.startDate, todayIso) + 1, 1), registerMonthDays)
     : 1;
   const registerDaysRemaining = Math.max(registerMonthDays - registerDayNumber, 0);
-  const lastRegisterDateLabel = currentRange.endDate ? formatRangeDay(currentRange.endDate) : '';
 
   // Notification state
   const [saveSuccess, setSaveSuccess] = useState<string | null>(null);
@@ -100,6 +105,65 @@ export const SettingsView: React.FC = () => {
   const [isAddingMemberOpen, setIsAddingMemberOpen] = useState(false);
   const [isSavingMember, setIsSavingMember] = useState(false);
   const [memberActionMsg, setMemberActionMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+
+  // Rooms & invitations state
+  const [newRoomName, setNewRoomName] = useState('');
+  const [creatingRoom, setCreatingRoom] = useState(false);
+  const [inviteEmail, setInviteEmail] = useState('');
+  const [inviteRole, setInviteRole] = useState<UserRole>('viewer');
+  const [isInviting, setIsInviting] = useState(false);
+  const [inviteStatus, setInviteStatus] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [newToken, setNewToken] = useState<string | null>(null);
+  const [copiedToken, setCopiedToken] = useState<string | null>(null);
+
+  const handleCreateRoom = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const name = newRoomName.trim();
+    if (!name || creatingRoom) return;
+    setCreatingRoom(true);
+    try {
+      const res = await createRoom({ name });
+      if (!res.success) {
+        setMemberActionMsg({ type: 'error', text: res.error || 'Could not create the room.' });
+        return;
+      }
+      setNewRoomName('');
+    } finally {
+      setCreatingRoom(false);
+    }
+  };
+
+  const handleInvite = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setInviteStatus(null);
+    setNewToken(null);
+    setIsInviting(true);
+    try {
+      const res = await inviteMember(inviteEmail, inviteRole);
+      if (!res.success) {
+        setInviteStatus({ type: 'error', text: res.error || 'Could not create the invitation.' });
+        return;
+      }
+      setNewToken(res.token || null);
+      setInviteStatus({
+        type: 'success',
+        text: `Invitation created for ${inviteEmail.trim().toLowerCase()} as ${inviteRole}. Share the token below — it also appears in the pending list.`,
+      });
+      setInviteEmail('');
+    } finally {
+      setIsInviting(false);
+    }
+  };
+
+  const handleCopyToken = async (token: string) => {
+    try {
+      await navigator.clipboard.writeText(token);
+      setCopiedToken(token);
+      setTimeout(() => setCopiedToken(null), 2000);
+    } catch {
+      setCopiedToken(null);
+    }
+  };
 
   useEffect(() => {
     setMemberNames(members.map((m) => m.name));
@@ -132,9 +196,13 @@ export const SettingsView: React.FC = () => {
       return;
     }
 
-    const cleanPass = newMemberPassword.trim() || `${cleanName.toLowerCase().replace(/\s+/g, '')}123`;
+    // Supabase auth mode never invents passwords for roommates: they join through invitations.
+    const cleanPass =
+      authMode === 'supabase'
+        ? ''
+        : newMemberPassword.trim() || `${cleanName.toLowerCase().replace(/\s+/g, '')}123`;
 
-    if (cleanPass.length < 4) {
+    if (authMode === 'legacy' && cleanPass.length < 4) {
       setMemberActionMsg({ type: 'error', text: 'Password must be at least 4 characters long.' });
       return;
     }
@@ -153,7 +221,10 @@ export const SettingsView: React.FC = () => {
 
       setMemberActionMsg({
         type: 'success',
-        text: `"${cleanName}" added to Supabase. Login: ${cleanEmail} / ${cleanPass}`,
+        text:
+          authMode === 'supabase'
+            ? `"${cleanName}" added to this room's ledger. They can only sign in after you send an invitation to ${cleanEmail}.`
+            : `"${cleanName}" added to Supabase. Login: ${cleanEmail} / ${cleanPass}`,
       });
 
       setNewMemberName('');
@@ -222,28 +293,6 @@ export const SettingsView: React.FC = () => {
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [passwordStatus, setPasswordStatus] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [isUpdatingPassword, setIsUpdatingPassword] = useState(false);
-  const [showRlsInfo, setShowRlsInfo] = useState(false);
-
-  // Supabase state
-  const supabaseConfig = getStoredSupabaseConfig();
-  const [isTestingSupabase, setIsTestingSupabase] = useState(false);
-  const [supabaseTestStatus, setSupabaseTestStatus] = useState<{ success: boolean; message: string } | null>(null);
-  const [sqlCopied, setSqlCopied] = useState(false);
-
-  const handleTestSupabase = async () => {
-    setIsTestingSupabase(true);
-    setSupabaseTestStatus(null);
-    const res = await testSupabaseConnection(supabaseConfig.url, supabaseConfig.key);
-    setSupabaseTestStatus(res);
-    setIsTestingSupabase(false);
-  };
-
-  const [isSyncingNow, setIsSyncingNow] = useState(false);
-  const handleSyncNow = async () => {
-    setIsSyncingNow(true);
-    await syncNow();
-    setIsSyncingNow(false);
-  };
 
   const handleMemberNameChange = (index: number, newName: string) => {
     const updated = [...memberNames];
@@ -280,14 +329,21 @@ export const SettingsView: React.FC = () => {
       return;
     }
 
-    if (newPassword.length < 4) {
-      setPasswordStatus({ type: 'error', text: 'New password must be at least 4 characters long.' });
+    const minLength = authMode === 'supabase' ? 8 : 4;
+    if (newPassword.length < minLength) {
+      setPasswordStatus({
+        type: 'error',
+        text: `New password must be at least ${minLength} characters long.`,
+      });
       return;
     }
 
     setIsUpdatingPassword(true);
     try {
-      const res = await AuthService.updatePassword(currentPassword, newPassword);
+      const res =
+        authMode === 'supabase'
+          ? await SupabaseAuthService.updatePassword(newPassword)
+          : await AuthService.updatePassword(currentPassword, newPassword);
       if (res.success) {
         setPasswordStatus({ type: 'success', text: 'Authorized account password updated successfully!' });
         setCurrentPassword('');
@@ -439,22 +495,9 @@ export const SettingsView: React.FC = () => {
                     )}
                   </div>
 
-                  {/* Simulator buttons for testing - ONLY OWNER */}
-                  {isOwner && (
-                  <div className="flex items-center gap-1.5">
-                    {!autoMonthInfo?.isSimulated ? (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const lastDate = currentRange.endDate || todayIso;
-                          setSimulatedDate(`${lastDate}T12:00:00`);
-                        }}
-                        className="px-2.5 py-1 text-[11px] font-semibold bg-[#EFF6FF] text-[#2563EB] hover:bg-[#DBEAFE] rounded-lg border border-[#2563EB]/20 transition-colors cursor-pointer"
-                        title="Simulate the last date of the register month to test the automatic new-month start"
-                      >
-                        ⚡ Test Last Day ({lastRegisterDateLabel})
-                      </button>
-                    ) : (
+                  {/* Escape hatch: only rendered if a simulated date is still stored locally */}
+                  {isOwner && autoMonthInfo?.isSimulated && (
+                    <div className="flex items-center gap-1.5">
                       <button
                         type="button"
                         onClick={() => setSimulatedDate(null)}
@@ -463,8 +506,7 @@ export const SettingsView: React.FC = () => {
                       >
                         Reset to Real Date
                       </button>
-                    )}
-                  </div>
+                    </div>
                   )}
                 </div>
               </div>
@@ -591,7 +633,8 @@ export const SettingsView: React.FC = () => {
                   </span>
                 </div>
 
-                {/* Login Password */}
+                {/* Login Password — only the legacy client-hash flow uses it */}
+                {authMode === 'legacy' && (
                 <div>
                   <label className="text-[11px] font-semibold text-[#64748B] mb-1 flex items-center justify-between">
                     <span className="flex items-center gap-1">
@@ -608,11 +651,14 @@ export const SettingsView: React.FC = () => {
                     className="w-full px-3 py-2 text-xs sm:text-sm font-mono border border-[#CBD5E1] rounded-lg bg-white text-[#172B4D] focus:outline-none focus:ring-2 focus:ring-[#2563EB] min-h-[42px]"
                   />
                 </div>
+                )}
               </div>
 
               <div className="flex items-center justify-between flex-wrap gap-2 pt-2 border-t border-[#E2E8F0]">
                 <span className="text-[11px] text-[#64748B]">
-                  Credentials allow this roommate to sign into RoomLedger directly.
+                  {authMode === 'supabase'
+                    ? 'This adds a ledger column only. Send an invitation below to give this person a login.'
+                    : 'Credentials allow this roommate to sign into RoomLedger directly.'}
                 </span>
 
                 <div className="flex items-center gap-2">
@@ -816,6 +862,194 @@ export const SettingsView: React.FC = () => {
         </div>
       )}
 
+      {/* 2c. Rooms & Invitations */}
+      <div className="bg-white border border-[#E2E8F0] rounded-xl p-4 sm:p-5 shadow-[0_1px_3px_rgba(0,0,0,0.03)] space-y-4">
+        <div className="flex items-center justify-between flex-wrap gap-2">
+          <h2 className="text-sm font-bold text-[#142B4A] uppercase tracking-wider flex items-center gap-2">
+            <Building2 className="w-4 h-4 text-[#2563EB]" />
+            <span>Rooms & Invitations</span>
+          </h2>
+          <span className="text-[11px] text-[#64748B] font-medium">{rooms.length} room(s)</span>
+        </div>
+
+        <p className="text-[11px] sm:text-xs text-[#64748B]">
+          Every room keeps its own members, deposits, expenses, Common Wallet and settlements. Switching
+          rooms never mixes cached records. Only the owner of a room can invite people, and the invitee
+          must sign in with the invited email address.
+        </p>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          {rooms.map((r) => {
+            const isActive = r.id === activeRoomId;
+            return (
+              <button
+                key={r.id}
+                type="button"
+                onClick={() => {
+                  if (!isActive) void switchRoom(r.id);
+                }}
+                className={`flex items-center gap-2.5 p-3 rounded-xl border text-left transition-all cursor-pointer min-h-[52px] ${
+                  isActive
+                    ? 'border-[#2563EB] bg-[#EFF6FF] shadow-[0_0_0_2px_rgba(37,99,235,0.15)]'
+                    : 'border-[#E2E8F0] bg-[#F7F9FC] hover:border-[#CBD5E1] hover:bg-white'
+                }`}
+              >
+                <span
+                  className={`w-8 h-8 rounded-full font-bold text-xs flex items-center justify-center shrink-0 ${
+                    isActive ? 'bg-[#2563EB] text-white' : 'bg-[#142B4A] text-white'
+                  }`}
+                >
+                  {r.name.charAt(0).toUpperCase()}
+                </span>
+                <div className="flex-1 min-w-0">
+                  <span className="font-semibold text-xs text-[#142B4A] block truncate">{r.name}</span>
+                  <span className="text-[10px] font-bold uppercase tracking-wide text-[#64748B]">
+                    {r.role}
+                  </span>
+                </div>
+                {isActive && <Check className="w-4 h-4 text-[#2563EB] shrink-0" />}
+              </button>
+            );
+          })}
+        </div>
+
+        {authMode === 'supabase' && (
+          <form onSubmit={handleCreateRoom} className="flex flex-col sm:flex-row gap-2 pt-3 border-t border-[#E2E8F0]">
+            <input
+              type="text"
+              value={newRoomName}
+              onChange={(e) => setNewRoomName(e.target.value)}
+              placeholder="New room name (e.g. Flat 302 Register)"
+              className="flex-1 px-3 py-2.5 text-xs sm:text-sm border border-[#CBD5E1] rounded-lg bg-white text-[#172B4D] focus:outline-none focus:ring-2 focus:ring-[#2563EB] min-h-[44px]"
+            />
+            <button
+              type="submit"
+              disabled={creatingRoom || !newRoomName.trim()}
+              className="px-4 py-2.5 bg-[#2563EB] hover:bg-[#1D4ED8] disabled:bg-[#94A3B8] text-white font-semibold text-xs rounded-lg transition-colors cursor-pointer flex items-center justify-center gap-1.5 min-h-[44px]"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>{creatingRoom ? 'Creating…' : 'Create Room'}</span>
+            </button>
+          </form>
+        )}
+
+        {authMode === 'supabase' && isOwner && (
+          <div className="pt-3 border-t border-[#E2E8F0] space-y-3">
+            <h3 className="text-xs font-bold text-[#142B4A] uppercase tracking-wider flex items-center gap-1.5">
+              <Ticket className="w-3.5 h-3.5 text-[#16A34A]" />
+              <span>Invite someone to {room.name}</span>
+            </h3>
+
+            {inviteStatus && (
+              <div
+                className={`p-3 rounded-lg text-xs flex items-start gap-2 ${
+                  inviteStatus.type === 'success'
+                    ? 'bg-[#F0FDF4] border border-[#16A34A]/30 text-[#16A34A]'
+                    : 'bg-[#FEF2F2] border border-[#DC2626]/30 text-[#DC2626]'
+                }`}
+              >
+                {inviteStatus.type === 'success' ? (
+                  <MailCheck className="w-4 h-4 shrink-0 mt-0.5" />
+                ) : (
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                )}
+                <span>{inviteStatus.text}</span>
+              </div>
+            )}
+
+            {newToken && (
+              <div className="p-3 bg-[#F8FAFC] border border-[#CBD5E1] rounded-lg space-y-1.5">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-[#64748B]">
+                  Invitation token
+                </span>
+                <div className="flex items-center gap-2">
+                  <code className="flex-1 min-w-0 text-[11px] font-mono text-[#142B4A] break-all">{newToken}</code>
+                  <button
+                    type="button"
+                    onClick={() => handleCopyToken(newToken)}
+                    className="p-1.5 text-[#2563EB] hover:bg-white rounded-lg border border-[#CBD5E1] transition-colors cursor-pointer shrink-0"
+                    aria-label="Copy invitation token"
+                  >
+                    {copiedToken === newToken ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <form onSubmit={handleInvite} className="grid grid-cols-1 sm:grid-cols-[1fr_auto_auto] gap-2 items-center">
+              <div className="relative">
+                <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-[#94A3B8]">
+                  <Mail className="w-4 h-4" />
+                </div>
+                <input
+                  type="email"
+                  required
+                  value={inviteEmail}
+                  onChange={(e) => setInviteEmail(e.target.value)}
+                  placeholder="roommate@example.com"
+                  className="w-full pl-9 pr-3 py-2.5 text-xs sm:text-sm border border-[#CBD5E1] rounded-lg bg-white text-[#172B4D] focus:outline-none focus:ring-2 focus:ring-[#2563EB] min-h-[44px]"
+                />
+              </div>
+              <select
+                value={inviteRole}
+                onChange={(e) => setInviteRole(e.target.value as UserRole)}
+                className="px-3 py-2.5 text-xs sm:text-sm border border-[#CBD5E1] rounded-lg bg-white text-[#172B4D] focus:outline-none focus:ring-2 focus:ring-[#2563EB] min-h-[44px] cursor-pointer"
+              >
+                <option value="editor">Editor</option>
+                <option value="viewer">Viewer</option>
+              </select>
+              <button
+                type="submit"
+                disabled={isInviting || !inviteEmail.trim()}
+                className="px-4 py-2.5 bg-[#16A34A] hover:bg-[#15803D] disabled:bg-[#94A3B8] text-white font-semibold text-xs rounded-lg transition-colors cursor-pointer flex items-center justify-center gap-1.5 min-h-[44px]"
+              >
+                <UserPlus className="w-3.5 h-3.5" />
+                <span>{isInviting ? 'Inviting…' : 'Invite'}</span>
+              </button>
+            </form>
+
+            <div className="space-y-2">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-[#64748B]">
+                Pending invitations ({invites.length})
+              </span>
+              {invites.length === 0 && (
+                <p className="text-[11px] text-[#94A3B8]">No pending invitations for this room.</p>
+              )}
+              {invites.map((inv) => (
+                <div
+                  key={inv.id}
+                  className="flex items-center gap-2 p-2.5 bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg text-[11px]"
+                >
+                  <div className="flex-1 min-w-0">
+                    <span className="font-semibold text-[#142B4A] block truncate">{inv.email}</span>
+                    <span className="text-[#64748B]">
+                      {inv.role} · expires{' '}
+                      {inv.expiresAt ? new Date(inv.expiresAt).toLocaleDateString() : '—'}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleCopyToken(inv.token)}
+                    title="Copy token"
+                    className="p-1.5 text-[#2563EB] hover:bg-white rounded-lg border border-transparent hover:border-[#CBD5E1] transition-colors cursor-pointer shrink-0"
+                  >
+                    {copiedToken === inv.token ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void revokeInvitation(inv.id)}
+                    title="Revoke invitation"
+                    className="p-1.5 text-[#94A3B8] hover:text-[#DC2626] hover:bg-[#FEF2F2] rounded-lg transition-colors cursor-pointer shrink-0"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+
       {/* 3. Account Info & Security */}
       <div className="bg-white border border-[#E2E8F0] rounded-xl p-4 sm:p-5 shadow-[0_1px_3px_rgba(0,0,0,0.03)] space-y-5">
         <div className="flex items-center justify-between">
@@ -907,6 +1141,7 @@ export const SettingsView: React.FC = () => {
             )}
 
             <form onSubmit={handlePasswordUpdate} className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              {authMode === 'legacy' && (
               <div>
                 <label className="block text-[11px] font-semibold text-[#64748B] mb-1">
                   Current Password
@@ -930,6 +1165,7 @@ export const SettingsView: React.FC = () => {
                   </button>
                 </div>
               </div>
+              )}
 
               <div>
                 <label className="block text-[11px] font-semibold text-[#64748B] mb-1">
@@ -991,171 +1227,7 @@ export const SettingsView: React.FC = () => {
             </form>
           </div>
         )}
-
-        {/* Supabase Cloud Connection & Schema - ONLY OWNER */}
-        {isOwner && (
-          <div className="pt-3 border-t border-[#E2E8F0] space-y-3">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-              <div>
-                <span className="font-bold text-[#142B4A] text-xs flex items-center gap-1.5">
-                  <Database className="w-3.5 h-3.5 text-[#2563EB]" />
-                  <span>Supabase Cloud Project</span>
-                </span>
-                <span className="text-[11px] text-[#64748B] font-mono break-all block mt-0.5">
-                  {supabaseConfig.url}
-                </span>
-              </div>
-
-              <div className="flex items-center gap-2 flex-wrap">
-                <button
-                  type="button"
-                  onClick={handleSyncNow}
-                  disabled={isSyncingNow}
-                  className="px-3 py-1.5 text-xs font-semibold bg-[#F0FDF4] text-[#16A34A] hover:bg-[#16A34A] hover:text-white border border-[#16A34A]/40 rounded-lg transition-colors cursor-pointer flex items-center gap-1.5 min-h-[36px]"
-                >
-                  {isSyncingNow ? 'Syncing...' : 'Sync Now'}
-                </button>
-
-                <button
-                  type="button"
-                  onClick={handleTestSupabase}
-                  disabled={isTestingSupabase}
-                  className="px-3 py-1.5 text-xs font-semibold bg-[#EFF6FF] text-[#2563EB] hover:bg-[#2563EB] hover:text-white border border-[#CBD5E1]/60 rounded-lg transition-colors cursor-pointer flex items-center gap-1.5 min-h-[36px]"
-                >
-                  {isTestingSupabase ? 'Testing...' : 'Test Connection'}
-                </button>
-
-                <a
-                  href="https://supabase.com/dashboard/project/eedialyavhrdipbrbjif/sql/new"
-                  target="_blank"
-                  rel="noreferrer"
-                  className="px-3 py-1.5 text-xs font-semibold bg-[#142B4A] text-white hover:bg-[#1D4ED8] rounded-lg transition-colors flex items-center gap-1.5 min-h-[36px]"
-                >
-                  <span>Open SQL Editor</span>
-                  <ExternalLink className="w-3 h-3" />
-                </a>
-              </div>
-            </div>
-
-            {supabaseTestStatus && (
-              <div
-                className={`p-3 rounded-lg text-xs flex items-start gap-2 ${
-                  supabaseTestStatus.success
-                    ? 'bg-[#F0FDF4] text-[#16A34A] border border-[#16A34A]/30'
-                    : 'bg-[#FEF2F2] text-[#DC2626] border border-[#DC2626]/30'
-                }`}
-              >
-                {supabaseTestStatus.success ? (
-                  <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
-                ) : (
-                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-                )}
-                <span>{supabaseTestStatus.message}</span>
-              </div>
-            )}
-
-            {/* Cloud sync health: shows whether local records actually reached Supabase */}
-            <div
-              className={`p-3 rounded-lg text-[11px] space-y-1 border ${
-                syncStatus.lastError
-                  ? 'bg-[#FEF2F2] text-[#DC2626] border-[#DC2626]/30'
-                  : 'bg-[#F0FDF4] text-[#16A34A] border-[#16A34A]/30'
-              }`}
-            >
-              <div className="flex items-center gap-1.5 font-semibold">
-                {syncStatus.lastError ? (
-                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                ) : (
-                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                )}
-                <span>
-                  {syncStatus.lastError
-                    ? 'Cloud sync needs attention'
-                    : syncStatus.lastSyncedAt
-                    ? 'Cloud sync is working'
-                    : 'Not synced yet'}
-                </span>
-              </div>
-              <p>
-                Last synced:{' '}
-                {syncStatus.lastSyncedAt
-                  ? new Date(syncStatus.lastSyncedAt).toLocaleString()
-                  : 'never'}
-              </p>
-              <p>
-                Waiting to upload: {syncStatus.pendingCount}{' '}
-                {syncStatus.pendingCount === 1 ? 'record' : 'records'}
-              </p>
-              {syncStatus.lastError && <p className="break-words">Error: {syncStatus.lastError}</p>}
-            </div>
-
-            <div>
-              <button
-                type="button"
-                onClick={() => setShowRlsInfo((prev) => !prev)}
-                className="text-xs text-[#2563EB] hover:text-[#1D4ED8] font-semibold flex items-center gap-1.5 cursor-pointer py-1"
-              >
-                <Database className="w-3.5 h-3.5" />
-                <span>{showRlsInfo ? 'Hide Supabase Schema / SQL' : 'View Supabase RLS Schema Info'}</span>
-              </button>
-
-              {showRlsInfo && (
-                <div className="mt-2.5 p-3.5 bg-[#142B4A] text-slate-200 rounded-xl text-[11px] font-mono overflow-x-auto space-y-2">
-                  <div className="flex items-center justify-between text-slate-400 pb-1 border-b border-white/10">
-                    <span>Defined in supabase/schema.sql (PostgreSQL DDL):</span>
-                    <a
-                      href="https://supabase.com/dashboard/project/eedialyavhrdipbrbjif/sql/new"
-                      target="_blank"
-                      rel="noreferrer"
-                      className="text-blue-300 hover:text-white flex items-center gap-1 font-sans text-xs"
-                    >
-                      <span>Run in Supabase</span>
-                      <ExternalLink className="w-3 h-3" />
-                    </a>
-                  </div>
-                  <pre className="text-emerald-400 leading-relaxed text-[10px] sm:text-[11px]">
-{`-- Enforce strict database-level security
-ALTER TABLE rooms ENABLE ROW LEVEL SECURITY;
-ALTER TABLE room_members ENABLE ROW LEVEL SECURITY;
-ALTER TABLE deposits ENABLE ROW LEVEL SECURITY;
-ALTER TABLE expenses ENABLE ROW LEVEL SECURITY;
-ALTER TABLE expense_shares ENABLE ROW LEVEL SECURITY;
-ALTER TABLE wallet_transactions ENABLE ROW LEVEL SECURITY;
-ALTER TABLE settlements ENABLE ROW LEVEL SECURITY;
-
-CREATE POLICY "Authorized user can read expenses" ON expenses
-  FOR SELECT TO authenticated USING (auth.uid() IS NOT NULL);
-CREATE POLICY "Authorized user can insert expenses" ON expenses
-  FOR INSERT TO authenticated WITH CHECK (auth.uid() IS NOT NULL);`}
-                  </pre>
-                </div>
-              )}
-            </div>
-          </div>
-        )}
       </div>
-
-      {/* 4. Reset Register Records - ONLY OWNER */}
-      {isOwner && (
-        <div className="p-4 bg-white border border-[#E2E8F0] rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
-          <div>
-            <span className="font-bold text-[#142B4A] block text-xs sm:text-sm">Clear Register Records</span>
-            <span className="text-[#64748B] text-[11px]">Resets all deposits, expenses, and settlements back to empty.</span>
-          </div>
-          <button
-            type="button"
-            onClick={() => {
-              if (window.confirm('Are you sure you want to clear all deposits, expenses, and settlements?')) {
-                resetAll();
-              }
-            }}
-            className="w-full sm:w-auto px-4 py-2.5 bg-[#FEF2F2] border border-[#DC2626]/30 text-[#DC2626] font-semibold rounded-lg hover:bg-[#DC2626] hover:text-white transition-colors cursor-pointer flex items-center justify-center gap-1.5 min-h-[42px] touch-manipulation"
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-            <span>Clear Records</span>
-          </button>
-        </div>
-      )}
     </div>
   );
 };

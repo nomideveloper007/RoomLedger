@@ -17,6 +17,8 @@ export interface RoomMember {
   name: string;
   email: string;
   role: UserRole;
+  /** Auth user linked to this ledger member (`room_members.profile_id`). Ledger-only members are null. */
+  profileId?: string | null;
   avatarUrl?: string;
   phone?: string;
   joinedAt?: string;
@@ -31,8 +33,31 @@ export interface Room {
   monthStartDay: number; // e.g. 1
   autoMonthRollover?: boolean; // When true (default), starts new month on the last day of current month
   walletCustodianId?: string;
+  ownerUserId?: string | null;
   createdAt: string;
   description?: string;
+}
+
+/** One room visible to the signed-in user, with their role inside it. */
+export interface RoomSummary {
+  id: string;
+  name: string;
+  role: UserRole;
+  currency: string;
+  monthStartDay: number;
+  monthlyContributionTarget: number;
+  walletCustodianId: string | null;
+}
+
+export interface RoomInvite {
+  id: string;
+  roomId: string;
+  email: string;
+  role: UserRole;
+  token: string;
+  expiresAt: string;
+  acceptedAt: string | null;
+  createdAt: string;
 }
 
 export interface Deposit {

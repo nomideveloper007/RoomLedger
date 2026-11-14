@@ -1,4 +1,6 @@
-const CACHE_NAME = 'roomledger-v1';
+// Bump on every release: the public website adds new routes, so every installed
+// client must drop the previous app shell and reload once.
+const CACHE_NAME = 'roomledger-v4-multiuser';
 const PRECACHE_ASSETS = [
   '/',
   '/index.html',
@@ -35,6 +37,13 @@ self.addEventListener('activate', (event) => {
     })
   );
   self.clients.claim();
+});
+
+// Allow the page to trigger an immediate update from the UI.
+self.addEventListener('message', (event) => {
+  if (event.data && event.data.type === 'SKIP_WAITING') {
+    self.skipWaiting();
+  }
 });
 
 // Fetch Event — Network-first with cache fallback

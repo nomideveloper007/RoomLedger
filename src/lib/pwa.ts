@@ -8,8 +8,16 @@ interface BeforeInstallPromptEvent extends Event {
 let deferredInstallPrompt: BeforeInstallPromptEvent | null = null;
 const listeners = new Set<() => void>();
 
+/** The service worker waiting to take over (a newer app shell was deployed). */
+let waitingWorker: ServiceWorker | null = null;
+const updateListeners = new Set<() => void>();
+
 function notifyListeners() {
   listeners.forEach((fn) => fn());
+}
+
+function notifyUpdateListeners() {
+  updateListeners.forEach((fn) => fn());
 }
 
 /**
@@ -37,12 +45,64 @@ export function registerServiceWorker() {
         .register('/sw.js', { scope: '/' })
         .then((reg) => {
           console.log('[PWA] Service Worker registered successfully with scope:', reg.scope);
+
+          const track = (worker: ServiceWorker | null | undefined) => {
+            if (!worker) return;
+            waitingWorker = worker;
+            notifyUpdateListeners();
+          };
+
+          // A previous visit already downloaded a newer shell.
+          if (reg.waiting) track(reg.waiting);
+
+          reg.addEventListener('updatefound', () => {
+            const installing = reg.installing;
+            if (!installing) return;
+            installing.addEventListener('statechange', () => {
+              if (installing.state === 'installed' && navigator.serviceWorker.controller) {
+                track(reg.installing);
+              }
+            });
+          });
         })
         .catch((err) => {
           console.warn('[PWA] Service Worker registration failed:', err);
         });
     });
   }
+}
+
+/**
+ * Hook that surfaces a pending service-worker update, so the UI can ask the user to reload
+ * once (Phase 2 replaced the auth flow and bumped the cache name).
+ */
+export function useServiceWorkerUpdate() {
+  const [updateReady, setUpdateReady] = useState<boolean>(() => Boolean(waitingWorker));
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const sync = () => setUpdateReady(Boolean(waitingWorker));
+    sync();
+    updateListeners.add(sync);
+    return () => {
+      updateListeners.delete(sync);
+    };
+  }, []);
+
+  const applyUpdate = () => {
+    if (typeof window === 'undefined') return;
+    const worker = waitingWorker;
+    if (!worker) {
+      window.location.reload();
+      return;
+    }
+    navigator.serviceWorker.addEventListener('controllerchange', () => window.location.reload(), {
+      once: true,
+    });
+    worker.postMessage({ type: 'SKIP_WAITING' });
+  };
+
+  return { updateReady, applyUpdate };
 }
 
 /**
