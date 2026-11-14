@@ -62,7 +62,7 @@ export const NoRoomView: React.FC = () => {
     <div className="min-h-screen bg-[#F7F9FC] flex flex-col justify-center items-center px-4 py-10 text-[#172B4D]">
       {/* An installed app can keep an older cached build: let the user reload from here too. */}
       {updateReady && (
-        <div className="fixed bottom-3 left-1/2 -translate-x-1/2 z-50 w-[calc(100%-1.5rem)] max-w-md bg-[#142B4A] text-white rounded-xl shadow-lg px-3.5 py-3 flex items-center gap-3">
+        <div className="fixed bottom-[calc(0.75rem_+_var(--safe-bottom))] left-1/2 -translate-x-1/2 z-50 w-[calc(100%-1.5rem)] max-w-md bg-[#142B4A] text-white rounded-xl shadow-lg px-3.5 py-3 flex items-center gap-3">
           <RefreshCw className="w-4 h-4 shrink-0 text-[#93C5FD]" />
           <p className="flex-1 text-[11px] leading-snug">
             A newer RoomLedger version is available. Reload before signing in.

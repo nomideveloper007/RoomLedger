@@ -87,12 +87,12 @@ export const Navbar: React.FC = () => {
       : { label: 'VIEWER', textCls: 'text-[#D97706]', dotCls: 'bg-[#D97706]' };
 
   return (
-    <header className="sticky top-0 z-30 bg-white border-b border-[#E2E8F0] shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+    <header className="sticky top-0 z-30 bg-white border-b border-[#E2E8F0] shadow-[0_1px_2px_rgba(0,0,0,0.03)] pt-[var(--safe-top)]">
       <div className="max-w-7xl mx-auto px-2.5 sm:px-6">
         {/* Main Header Bar */}
         <div className="flex items-center justify-between h-14 sm:h-16 gap-1.5 sm:gap-3">
           {/* RoomLedger Brand Logo + Room Switcher */}
-          <div className="flex items-center gap-1.5 sm:gap-2.5 min-w-0 shrink relative">
+          <div className="flex items-center gap-1.5 sm:gap-2.5 min-w-0 flex-1 sm:flex-initial relative">
             {/* Brand logo → public website home (the app itself stays at "/") */}
             <Link
               to={SITE_HOME}
@@ -102,7 +102,7 @@ export const Navbar: React.FC = () => {
               <div className="w-7 h-7 sm:w-9 sm:h-9 rounded-lg bg-[#2563EB] text-white flex items-center justify-center font-bold shadow-xs transition-colors group-hover:bg-[#1D4ED8] shrink-0">
                 <Wallet className="w-3.5 h-3.5 sm:w-5 sm:h-5" />
               </div>
-              <div className="min-w-0">
+              <div className="min-w-0 hidden sm:block">
                 <div className="flex items-center gap-1">
                   <span className="text-xs sm:text-base font-extrabold tracking-tight text-[#142B4A] leading-tight truncate">
                     RoomLedger
@@ -121,10 +121,10 @@ export const Navbar: React.FC = () => {
               title="Switch room"
               aria-haspopup="menu"
               aria-expanded={roomMenuOpen}
-              className="flex items-center gap-0.5 min-w-0 max-w-[92px] sm:max-w-[190px] px-1.5 py-0.5 rounded-md border border-[#E2E8F0] bg-[#F7F9FC] hover:bg-white hover:border-[#CBD5E1] text-[#64748B] transition-colors cursor-pointer"
+              className="flex items-center gap-0.5 min-w-0 flex-1 sm:flex-initial max-w-none sm:max-w-[190px] px-1.5 sm:px-2 py-1 rounded-md border border-[#E2E8F0] bg-[#F7F9FC] hover:bg-white hover:border-[#CBD5E1] text-[#64748B] transition-colors cursor-pointer"
             >
-              <Building2 className="w-3 h-3 shrink-0" />
-              <span className="text-[9px] sm:text-[11px] font-semibold truncate">{room.name}</span>
+              <Building2 className="w-3 h-3 shrink-0 hidden sm:block" />
+              <span className="text-[10px] sm:text-[11px] font-semibold truncate">{room.name}</span>
               <ChevronDown className="w-3 h-3 shrink-0" />
             </button>
 
@@ -273,7 +273,7 @@ export const Navbar: React.FC = () => {
 
             {/* Logged-in User Badge */}
             <div
-              className="flex items-center gap-1 sm:gap-2 bg-[#F7F9FC] p-1 sm:px-2.5 sm:py-1 rounded-lg border border-[#E2E8F0] select-none cursor-default shrink-0"
+              className="flex items-center gap-1 sm:gap-2 bg-[#F7F9FC] p-0.5 sm:px-2.5 sm:py-1 rounded-lg border border-[#E2E8F0] select-none cursor-default shrink-0"
               title={`${activeUser.name || authAccount?.name} (${roleDisplay.label})`}
             >
               <div className="relative shrink-0">

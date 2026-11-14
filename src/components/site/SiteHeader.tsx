@@ -45,7 +45,7 @@ export const SiteHeader: React.FC = () => {
 
   return (
     <header
-      className={`fixed inset-x-0 top-0 z-50 transition-all duration-300 ${
+      className={`fixed inset-x-0 top-0 z-50 pt-[var(--safe-top)] transition-all duration-300 ${
         scrolled ? 'bg-white/85 backdrop-blur-xl border-b border-[#E2E8F0] shadow-[0_1px_0_rgba(15,23,42,0.03)]' : 'bg-white/60 backdrop-blur-md border-b border-transparent'
       }`}
     >
@@ -106,7 +106,7 @@ export const SiteHeader: React.FC = () => {
 
       {/* Mobile drawer */}
       <div
-        className={`lg:hidden fixed inset-x-0 top-16 sm:top-[72px] bottom-0 bg-white border-t border-[#E2E8F0] transition-transform duration-300 ease-out ${
+        className={`lg:hidden fixed inset-x-0 top-[calc(4rem_+_var(--safe-top))] sm:top-[calc(72px_+_var(--safe-top))] bottom-0 bg-white border-t border-[#E2E8F0] transition-transform duration-300 ease-out ${
           open ? 'translate-x-0' : 'translate-x-full pointer-events-none'
         }`}
         aria-hidden={!open}
