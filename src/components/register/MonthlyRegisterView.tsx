@@ -75,6 +75,7 @@ export const MonthlyRegisterView: React.FC = () => {
   const [isAddDepositOpen, setIsAddDepositOpen] = useState(false);
   const [editingExpense, setEditingExpense] = useState<Expense | null>(null);
   const [viewingDate, setViewingDate] = useState<string | null>(null);
+  const [settlingKeys, setSettlingKeys] = useState<string[]>([]);
 
   // Form states for Add Expense
   const [desc, setDesc] = useState('');
@@ -225,6 +226,20 @@ export const MonthlyRegisterView: React.FC = () => {
   };
 
   const handleSettle = (t: SuggestedTransfer) => {
+    const key = `${t.fromMemberId}->${t.toMemberId}`;
+    // Block double taps / repeated clicks while a settlement is being recorded
+    if (settlingKeys.includes(key)) return;
+
+    const confirmed = window.confirm(
+      `Confirm settlement?\n\n${t.fromMemberName} ne ${t.toMemberName} ko ${formatCurrencyPKR(t.amount)} de diye hain?\n\nSirf tab OK dabayein jab paise waqai de diye gaye hon.`
+    );
+    if (!confirmed) return;
+
+    setSettlingKeys((prev) => [...prev, key]);
+    setTimeout(() => {
+      setSettlingKeys((prev) => prev.filter((k) => k !== key));
+    }, 3000);
+
     addSettlement({
       payerMemberId: t.fromMemberId,
       payeeMemberId: t.toMemberId,
@@ -940,16 +955,20 @@ export const MonthlyRegisterView: React.FC = () => {
                   </div>
                 </div>
 
-                {canEdit && (
-                  <button
-                    type="button"
-                    onClick={() => handleSettle(t)}
-                    className="w-full sm:w-auto px-4 py-2 bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-semibold text-xs rounded-lg shadow-xs transition-colors flex items-center justify-center gap-1.5 cursor-pointer min-h-[40px] touch-manipulation"
-                  >
-                    <CheckCircle2 className="w-3.5 h-3.5" />
-                    <span>Mark Settled</span>
-                  </button>
-                )}
+                {canEdit && (() => {
+                  const isSettling = settlingKeys.includes(`${t.fromMemberId}->${t.toMemberId}`);
+                  return (
+                    <button
+                      type="button"
+                      disabled={isSettling}
+                      onClick={() => handleSettle(t)}
+                      className="w-full sm:w-auto px-4 py-2 bg-[#2563EB] hover:bg-[#1D4ED8] disabled:bg-[#94A3B8] disabled:cursor-not-allowed text-white font-semibold text-xs rounded-lg shadow-xs transition-colors flex items-center justify-center gap-1.5 cursor-pointer min-h-[40px] touch-manipulation"
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      <span>{isSettling ? 'Saving...' : 'Mark Settled'}</span>
+                    </button>
+                  );
+                })()}
               </div>
             ))}
           </div>

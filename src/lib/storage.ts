@@ -920,6 +920,12 @@ export class RegisterStorage {
               settlement_date: set.settlementDate,
               payment_method: 'Raast',
               notes: set.notes || null,
+              created_by: (() => {
+                const cb =
+                  memberIdMap.get(set.createdBy) ||
+                  memberIdMap.get(resolveLegacyMemberId(set.createdBy));
+                return cb && isUuid(cb) ? cb : null;
+              })(),
             },
             { onConflict: 'id' }
           );
@@ -1823,6 +1829,22 @@ export class RegisterStorage {
   }): Settlement {
     const room = this.getRoom();
     const settlements = this.getSettlements();
+
+    // Duplicate guard: ignore an identical settlement recorded within the last 60 seconds
+    const payerId = resolveLegacyMemberId(data.payerMemberId);
+    const payeeId = resolveLegacyMemberId(data.payeeMemberId);
+    const recentDuplicate = settlements.find(
+      (s) =>
+        s.payerMemberId === payerId &&
+        s.payeeMemberId === payeeId &&
+        Math.abs(s.amount - data.amount) < 0.01 &&
+        Date.now() - new Date(s.createdAt).getTime() < 60 * 1000
+    );
+    if (recentDuplicate) {
+      console.warn('Duplicate settlement ignored:', recentDuplicate.id);
+      return recentDuplicate;
+    }
+
     const newSettlement: Settlement = {
       ...data,
       id: generateUuid(),
