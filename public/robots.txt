@@ -1,14 +1,3 @@
-# RoomLedger public website
-# Private application routes are never linked from the public site and are
-# additionally marked noindex in the app.
-
 User-agent: *
 Allow: /
-
-Disallow: /dashboard
-Disallow: /app
-Disallow: /reset-password
-Disallow: /verify-email
-
-# Replace this host with the production domain before launch.
-Sitemap: https://roomledger.vercel.app/sitemap.xml
+Sitemap: https://room-ledger-eight.vercel.app/sitemap.xml
